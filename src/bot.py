@@ -137,31 +137,31 @@ class TelegramBotHandler:
         """
         Route plain text messages.
         
-        - Messages starting with 'q ' are treated as CLI commands.
-        - Everything else is sent to the LLM for natural language parsing.
+        - Messages starting with 'q ' are sent to the LLM for natural language parsing.
+        - Everything else is treated as a CLI command.
         """
         text = update.message.text.strip()
         if not text:
             return
         
-        # Check for CLI prefix 'q '
+        # Check for LLM prefix 'q '
         if text.lower().startswith("q "):
-            await self._handle_cli_command(text[2:].strip(), update, context)
+            await self._handle_llm_message(text[2:].strip(), update, context)
         elif text.lower() == "q":
             await update.message.reply_text(
-                "Usage: `q <command> [args]`\n\n"
-                "Type `/help` to see available commands.",
+                "Usage: `q <natural language message>`\n\n"
+                "Example: `q spent 25 on lunch`",
                 parse_mode='Markdown'
             )
         else:
-            await self._handle_llm_message(text, update, context)
+            await self._handle_cli_command(text, update, context)
     
     async def _handle_cli_command(self, text: str, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """
-        Parse and route a CLI command (after the 'q' prefix is stripped).
+        Parse and route a CLI command.
         
         Args:
-            text: The command text without the 'q ' prefix
+            text: The command text
             update: Telegram update object
             context: Telegram context object
         """
@@ -173,11 +173,7 @@ class TelegramBotHandler:
         
         handler_name = self.PLAIN_TEXT_COMMANDS.get(keyword)
         if handler_name is None:
-            await update.message.reply_text(
-                f"❌ Unknown command: `{keyword}`\n\n"
-                "Type `/help` to see available commands.",
-                parse_mode='Markdown'
-            )
+            # Not a recognized command, ignore silently
             return
         
         context.args = parts[1:]
@@ -194,10 +190,9 @@ class TelegramBotHandler:
             context: Telegram context object
         """
         if not self.llm_service:
-            # No LLM configured, ignore unrecognized messages
             await update.message.reply_text(
                 "🤔 Natural language input is not configured.\n\n"
-                "Use `q <command>` for direct commands.\n"
+                "Use CLI commands directly instead.\n"
                 "Type `/help` for all options.",
                 parse_mode='Markdown'
             )
@@ -223,10 +218,10 @@ class TelegramBotHandler:
             await update.message.reply_text(
                 "🤔 I didn't understand that.\n\n"
                 "Try something like:\n"
-                "• `spent 25 on lunch`\n"
-                "• `coffee 5.50`\n"
-                "• `show my expenses`\n\n"
-                "Or use `q <command>` for direct commands.\n"
+                "• `q spent 25 on lunch`\n"
+                "• `q coffee 5.50`\n"
+                "• `q show my expenses`\n\n"
+                "Or type CLI commands directly (e.g. `e 25 Lunch`).\n"
                 "Type `/help` for all options.",
                 parse_mode='Markdown'
             )
@@ -254,28 +249,27 @@ class TelegramBotHandler:
         help_text = """
 📊 *Telegram Expense Tracker*
 
-*Just type naturally:*
-`spent 25 on lunch`
-`coffee 5\\.50`
-`had dinner for 40 at Food`
-`show my expenses`
-`show expenses for 2024\\-01\\-15`
+*CLI commands \\(type directly\\):*
+`e <amount> <description> [category]`
+`list [YYYY\\-MM\\-DD]`
+`ls`
+`delete <expense\\_id>`
+`del <expense\\_id>`
+`addcat <category\\_name>`
+`ac <category\\_name>`
+`categories`
+`cats`
+`delcat <category\\_name>`
+`dc <category\\_name>`
+`config <sheet\\_link>`
+`sync`
 
-*CLI commands \\(prefix with q\\):*
-`q e <amount> <description> [category]`
-`q list [YYYY\\-MM\\-DD]`
-`q ls`
-`q delete <expense\\_id>`
-`q del <expense\\_id>`
-`q addcat <category\\_name>`
-`q ac <category\\_name>`
-`q categories`
-`q cats`
-`q delcat <category\\_name>`
-`q dc <category\\_name>`
-`q config <sheet\\_link>`
-`q sync`
-`q help`
+*Natural language \\(prefix with q\\):*
+`q spent 25 on lunch`
+`q coffee 5\\.50`
+`q had dinner for 40 at Food`
+`q show my expenses`
+`q show expenses for 2024\\-01\\-15`
 """
         await update.message.reply_text(help_text, parse_mode='MarkdownV2')
     
@@ -296,8 +290,8 @@ class TelegramBotHandler:
         if not context.args or len(context.args) < 2:
             await update.message.reply_text(
                 "❌ Error: Invalid command format\n\n"
-                "Expected format: `/expense <amount> <description> [category]`\n\n"
-                "Example: `/expense 25.50 Lunch Food`"
+                "Expected format: `e <amount> <description> [category]`\n\n"
+                "Example: `e 25.50 Lunch Food`"
             )
             return
         
@@ -310,7 +304,7 @@ class TelegramBotHandler:
             await update.message.reply_text(
                 "❌ Error: Invalid amount\n\n"
                 "Amount must be a positive number.\n\n"
-                "Example: `/expense 25.50 Lunch`"
+                "Example: `e 25.50 Lunch`"
             )
             return
         
@@ -432,8 +426,8 @@ class TelegramBotHandler:
         if not context.args:
             await update.message.reply_text(
                 "❌ Error: Invalid command format\n\n"
-                "Expected format: `/addcat <category_name>`\n\n"
-                "Example: `/addcat Transportation`"
+                "Expected format: `addcat <category_name>`\n\n"
+                "Example: `addcat Transportation`"
             )
             return
         
@@ -502,8 +496,8 @@ class TelegramBotHandler:
         if not context.args:
             await update.message.reply_text(
                 "❌ Error: Invalid command format\n\n"
-                "Expected format: `/delcat <category_name>`\n\n"
-                "Example: `/delcat Transportation`"
+                "Expected format: `delcat <category_name>`\n\n"
+                "Example: `delcat Transportation`"
             )
             return
         
@@ -566,7 +560,7 @@ class TelegramBotHandler:
                     await update.message.reply_text(
                         "❌ Error: Invalid date format\n\n"
                         "Expected format: YYYY-MM-DD\n\n"
-                        "Example: `/list 2024-01-15`"
+                        "Example: `list 2024-01-15`"
                     )
                     return
             else:
@@ -596,8 +590,8 @@ class TelegramBotHandler:
         if not context.args:
             await update.effective_message.reply_text(
                 "❌ Error: Invalid command format\n\n"
-                "Expected format: `/delete <expense_id>`\n\n"
-                "Use `/list` to see expense IDs."
+                "Expected format: `del <expense_id>`\n\n"
+                "Use `ls` to see expense IDs."
             )
             return
         
@@ -637,8 +631,8 @@ class TelegramBotHandler:
         if not context.args:
             await update.message.reply_text(
                 "❌ Error: Invalid command format\n\n"
-                "Expected format: `/config <sheet_link>`\n\n"
-                "Example: `/config https://docs.google.com/spreadsheets/d/abc123/edit`"
+                "Expected format: `config <sheet_link>`\n\n"
+                "Example: `config https://docs.google.com/spreadsheets/d/abc123/edit`"
             )
             return
         
@@ -693,7 +687,7 @@ class TelegramBotHandler:
             if not config or not config.sheet_link:
                 await update.message.reply_text(
                     "❌ Error: No Google Sheet configured\n\n"
-                    "Please use `/config <sheet_link>` to configure your sheet first."
+                    "Please use `config <sheet_link>` to configure your sheet first."
                 )
                 return
             
@@ -818,7 +812,7 @@ class TelegramBotHandler:
             f"📝 Description: {expense.description}\n"
             f"🏷️ Category: {expense.category}\n"
             f"📅 Date: {expense.timestamp.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"🆔 ID: `/delete {expense.id[:8]}`\n\n"
+            f"🆔 ID: `del {expense.id[:8]}`\n\n"
             f"{sync_status}"
         )
     
@@ -843,7 +837,7 @@ class TelegramBotHandler:
                 f"• ${expense.amount:.2f} - {expense.description}\n"
                 f"  🏷️ {expense.category}\n"
                 f"  📅 {date_str}\n"
-                f"  🆔 `/delete {expense.id[:8]}`\n"
+                f"  🆔 `del {expense.id[:8]}`\n"
             )
         
         return "\n".join(lines)
