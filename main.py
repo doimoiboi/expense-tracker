@@ -8,6 +8,7 @@ from pathlib import Path
 from src.storage import LocalStorage
 from src.core import ExpenseTrackerCore
 from src.sync import GoogleSheetsSyncService
+from src.llm import LLMService
 from src.bot import TelegramBotHandler
 
 
@@ -29,6 +30,8 @@ def load_configuration():
     credentials_path = os.getenv('GOOGLE_CREDENTIALS_PATH', 'credentials.json')
     data_file_path = os.getenv('DATA_FILE_PATH', 'data.json')
     authorized_user_id = os.getenv('AUTHORIZED_USER_ID')
+    anthropic_api_key = os.getenv('ANTHROPIC_API_KEY')
+    anthropic_model = os.getenv('ANTHROPIC_MODEL', 'claude-haiku-4-20250414')
     
     # Validate required configuration
     if not bot_token:
@@ -46,7 +49,9 @@ def load_configuration():
         'bot_token': bot_token,
         'credentials_path': credentials_path,
         'data_file_path': data_file_path,
-        'authorized_user_id': authorized_user_id
+        'authorized_user_id': authorized_user_id,
+        'anthropic_api_key': anthropic_api_key,
+        'anthropic_model': anthropic_model,
     }
 
 
@@ -127,12 +132,27 @@ def main():
             sync_service = None
         print()
         
+        # Initialize LLM service
+        print("🧠 Initializing LLM service...")
+        llm_service = None
+        if config['anthropic_api_key']:
+            llm_service = LLMService(
+                api_key=config['anthropic_api_key'],
+                model=config['anthropic_model'],
+            )
+            print(f"✅ LLM service initialized (model: {config['anthropic_model']})")
+        else:
+            print("⚠️  ANTHROPIC_API_KEY not set — natural language input disabled")
+            print("   The bot will only accept CLI commands (q <command>)")
+        print()
+        
         # Initialize TelegramBotHandler
         print("🤖 Initializing Telegram bot handler...")
         bot_handler = TelegramBotHandler(
             core=core,
             sync_service=sync_service,
-            bot_token=config['bot_token']
+            bot_token=config['bot_token'],
+            llm_service=llm_service,
         )
         print("✅ Telegram bot handler initialized")
         print()

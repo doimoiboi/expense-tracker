@@ -15,6 +15,7 @@ import re
 
 from src.core import ExpenseTrackerCore
 from src.sync import GoogleSheetsSyncService
+from src.llm import LLMService, ParsedCommand
 from src.models import Expense, Category
 
 
@@ -36,7 +37,8 @@ class TelegramBotHandler:
         self,
         core: ExpenseTrackerCore,
         sync_service: GoogleSheetsSyncService,
-        bot_token: str
+        bot_token: str,
+        llm_service: Optional[LLMService] = None
     ):
         """
         Initialize TelegramBotHandler with dependencies.
@@ -45,10 +47,12 @@ class TelegramBotHandler:
             core: ExpenseTrackerCore instance for business logic
             sync_service: GoogleSheetsSyncService instance for sync operations
             bot_token: Telegram bot token for authentication
+            llm_service: Optional LLMService for natural language parsing
         """
         self.core = core
         self.sync_service = sync_service
         self.bot_token = bot_token
+        self.llm_service = llm_service
         
         # Build the application
         self.application = Application.builder().token(bot_token).build()
@@ -59,25 +63,35 @@ class TelegramBotHandler:
         # Set up bot commands menu
         self._setup_commands_menu()
     
+    # Map of plain-text command keywords to handler method names
+    PLAIN_TEXT_COMMANDS = {
+        "expense": "handle_expense_command",
+        "e": "handle_expense_command",
+        "addcat": "handle_add_category",
+        "ac": "handle_add_category",
+        "categories": "handle_list_categories",
+        "cats": "handle_list_categories",
+        "delcat": "handle_delete_category",
+        "dc": "handle_delete_category",
+        "list": "handle_list_command",
+        "ls": "handle_list_command",
+        "delete": "handle_delete_expense",
+        "del": "handle_delete_expense",
+        "config": "handle_config_command",
+        "sync": "handle_sync_command",
+        "help": "handle_help_command",
+    }
+    
     def _register_handlers(self) -> None:
         """Register all command and callback handlers."""
-        # Command handlers
+        # Only /help and /start as slash commands
         self.application.add_handler(CommandHandler("start", self.handle_help_command))
         self.application.add_handler(CommandHandler("help", self.handle_help_command))
-        self.application.add_handler(CommandHandler("expense", self.handle_expense_command))
-        self.application.add_handler(CommandHandler("e", self.handle_expense_command))
-        self.application.add_handler(CommandHandler("addcat", self.handle_add_category))
-        self.application.add_handler(CommandHandler("ac", self.handle_add_category))
-        self.application.add_handler(CommandHandler("categories", self.handle_list_categories))
-        self.application.add_handler(CommandHandler("cats", self.handle_list_categories))
-        self.application.add_handler(CommandHandler("delcat", self.handle_delete_category))
-        self.application.add_handler(CommandHandler("dc", self.handle_delete_category))
-        self.application.add_handler(CommandHandler("list", self.handle_list_command))
-        self.application.add_handler(CommandHandler("l", self.handle_list_command))
-        self.application.add_handler(CommandHandler("delete", self.handle_delete_expense))
-        self.application.add_handler(CommandHandler("del", self.handle_delete_expense))
-        self.application.add_handler(CommandHandler("config", self.handle_config_command))
-        self.application.add_handler(CommandHandler("sync", self.handle_sync_command))
+        
+        # All other commands are handled via plain text messages
+        self.application.add_handler(
+            MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_plain_text)
+        )
         
         # Callback query handler for inline keyboards
         self.application.add_handler(CallbackQueryHandler(self.handle_category_selection))
@@ -85,18 +99,7 @@ class TelegramBotHandler:
     def _setup_commands_menu(self) -> None:
         """Set up the bot commands menu that appears when user types '/'."""
         commands = [
-            BotCommand("start", "Show help and available commands"),
             BotCommand("help", "Show help and available commands"),
-            BotCommand("expense", "Add new expense (amount description category)"),
-            BotCommand("e", "Add expense (short)"),
-            BotCommand("list", "Show recent expenses or by date"),
-            BotCommand("l", "Show recent expenses (short)"),
-            BotCommand("addcat", "Add new category"),
-            BotCommand("categories", "List all categories"),
-            BotCommand("delcat", "Delete a category"),
-            BotCommand("delete", "Delete an expense by ID"),
-            BotCommand("config", "Configure Google Sheets link"),
-            BotCommand("sync", "Sync pending expenses to Google Sheets"),
         ]
         
         # Set commands asynchronously when the bot starts
@@ -130,6 +133,118 @@ class TelegramBotHandler:
     
     # Command Handlers
     
+    async def handle_plain_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        Route plain text messages.
+        
+        - Messages starting with 'q ' are treated as CLI commands.
+        - Everything else is sent to the LLM for natural language parsing.
+        """
+        text = update.message.text.strip()
+        if not text:
+            return
+        
+        # Check for CLI prefix 'q '
+        if text.lower().startswith("q "):
+            await self._handle_cli_command(text[2:].strip(), update, context)
+        elif text.lower() == "q":
+            await update.message.reply_text(
+                "Usage: `q <command> [args]`\n\n"
+                "Type `/help` to see available commands.",
+                parse_mode='Markdown'
+            )
+        else:
+            await self._handle_llm_message(text, update, context)
+    
+    async def _handle_cli_command(self, text: str, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        Parse and route a CLI command (after the 'q' prefix is stripped).
+        
+        Args:
+            text: The command text without the 'q ' prefix
+            update: Telegram update object
+            context: Telegram context object
+        """
+        if not text:
+            return
+        
+        parts = text.split()
+        keyword = parts[0].lower()
+        
+        handler_name = self.PLAIN_TEXT_COMMANDS.get(keyword)
+        if handler_name is None:
+            await update.message.reply_text(
+                f"❌ Unknown command: `{keyword}`\n\n"
+                "Type `/help` to see available commands.",
+                parse_mode='Markdown'
+            )
+            return
+        
+        context.args = parts[1:]
+        handler = getattr(self, handler_name)
+        await handler(update, context)
+    
+    async def _handle_llm_message(self, text: str, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """
+        Send a message to the LLM for natural language parsing, then execute the result.
+        
+        Args:
+            text: The user's natural language message
+            update: Telegram update object
+            context: Telegram context object
+        """
+        if not self.llm_service:
+            # No LLM configured, ignore unrecognized messages
+            await update.message.reply_text(
+                "🤔 Natural language input is not configured.\n\n"
+                "Use `q <command>` for direct commands.\n"
+                "Type `/help` for all options.",
+                parse_mode='Markdown'
+            )
+            return
+        
+        # Check authorization before making an API call
+        if not await self._check_authorization(update):
+            return
+        
+        user_id = str(update.effective_user.id)
+        
+        # Get user's categories for context
+        try:
+            categories = await self.core.storage.get_categories_by_user(user_id)
+            category_names = [cat.name for cat in categories]
+        except Exception:
+            category_names = ["General"]
+        
+        # Parse with LLM
+        parsed = await self.llm_service.parse_message(text, category_names)
+        
+        if parsed.command == "unknown":
+            await update.message.reply_text(
+                "🤔 I didn't understand that.\n\n"
+                "Try something like:\n"
+                "• `spent 25 on lunch`\n"
+                "• `coffee 5.50`\n"
+                "• `show my expenses`\n\n"
+                "Or use `q <command>` for direct commands.\n"
+                "Type `/help` for all options.",
+                parse_mode='Markdown'
+            )
+            return
+        
+        # Route the parsed command to the appropriate handler
+        handler_name = self.PLAIN_TEXT_COMMANDS.get(parsed.command)
+        if handler_name is None:
+            await update.message.reply_text(
+                "🤔 I didn't understand that. Type `/help` for available commands.",
+                parse_mode='Markdown'
+            )
+            return
+        
+        context.args = parsed.args
+        handler = getattr(self, handler_name)
+        await handler(update, context)
+    
     async def handle_help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """
         Handle /help and /start commands.
@@ -139,40 +254,30 @@ class TelegramBotHandler:
         help_text = """
 📊 *Telegram Expense Tracker*
 
-*Available Commands:*
+*Just type naturally:*
+`spent 25 on lunch`
+`coffee 5\\.50`
+`had dinner for 40 at Food`
+`show my expenses`
+`show expenses for 2024\\-01\\-15`
 
-*Expense Management:*
-`/expense <amount> <description> [category]` - Add expense
-`/e <amount> <description> [category]` - Add expense (short)
-`/list` - Show last 10 expenses
-`/list <YYYY-MM-DD>` - Show expenses for date
-`/l` - Show last 10 expenses (short)
-`/delete <expense_id>` - Delete an expense
-`/del <expense_id>` - Delete an expense (short)
-
-*Category Management:*
-`/addcat <category_name>` - Add new category
-`/ac <category_name>` - Add new category (short)
-`/categories` - List all categories
-`/cats` - List all categories (short)
-`/delcat <category_name>` - Delete category
-`/dc <category_name>` - Delete category (short)
-
-*Configuration:*
-`/config <sheet_link>` - Set Google Sheets link
-`/sync` - Sync pending expenses to Google Sheets
-
-*Help:*
-`/help` - Show this help message
-`/start` - Show this help message
-
-*Examples:*
-`/e 25.50 Lunch Food`
-`/expense 100 Groceries`
-`/list 2024-01-15`
-`/addcat Transportation`
+*CLI commands \\(prefix with q\\):*
+`q e <amount> <description> [category]`
+`q list [YYYY\\-MM\\-DD]`
+`q ls`
+`q delete <expense\\_id>`
+`q del <expense\\_id>`
+`q addcat <category\\_name>`
+`q ac <category\\_name>`
+`q categories`
+`q cats`
+`q delcat <category\\_name>`
+`q dc <category\\_name>`
+`q config <sheet\\_link>`
+`q sync`
+`q help`
 """
-        await update.message.reply_text(help_text, parse_mode='Markdown')
+        await update.message.reply_text(help_text, parse_mode='MarkdownV2')
     
     async def handle_expense_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """
